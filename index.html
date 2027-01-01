@@ -1509,19 +1509,28 @@ function applySheet(d){
   {const t=new Date(d.lastSync||d.t||Date.now());if(!isNaN(t)){const p=n=>String(n).padStart(2,'0');dataStamp=`${p(t.getDate())}/${p(t.getMonth()+1)}/${t.getFullYear()} ${p(t.getHours())}:${p(t.getMinutes())}`}}
   return hit;
 }
-function staleNote(){const n=$('#loadNote');if(!n||!liveStale)return;n.className='loadnote warn';n.textContent='Chưa đồng bộ số liệu kỳ tháng '+(new Date().getMonth()+1)+' — đang hiển thị số liệu kỳ trước. Số liệu mới sẽ tự cập nhật sau khi đồng bộ.';n.hidden=false}
+/* Đơn vị với số thu để 0 (giữ tên, số đảng viên, miễn giảm, chuyển đi): dùng khi tháng mới chưa đồng bộ */
+function zeroUnit(r){const o=Object.assign({},r);['pending','approved','paidCount','unfiled','declared','paid'].forEach(k=>{if(KEYS[k])o[KEYS[k]]='0'});if(KEYS.progress)o[KEYS.progress]='0';return o}
+function staleNote(){const n=$('#loadNote');if(!n||!liveStale)return;const d=new Date();n.className='loadnote warn';n.textContent='Chưa đồng bộ số liệu tháng '+(d.getMonth()+1)+'/'+d.getFullYear()+', các số thu tạm để 0. Số liệu sẽ tự hiện sau khi đồng bộ.';n.hidden=false}
 async function loadFromSheet(){const ep=sheetEndpoint();if(!ep){dataSrc='backup';return{state:'noep'}}
   const done=r=>{dataSrc=r.state==='ok'?'sheet':(dataSrc==='sheet'||dataSrc==='cache'?dataSrc:'backup');if(r.state==='ok'){setLoading(false);showBackupNote(false)}return r};
-  try{let d=null,hit=0,stale=false;try{d=await jsonp(ep+'?action=read&tab='+encodeURIComponent(monthTab(curKey())))}catch(_){}
+  try{let d=null,hit=0,stale=false;const rd=k=>jsonp(ep+'?action=read&tab='+encodeURIComponent(monthTab(k)));
+    try{d=await rd(curKey())}catch(_){d=await rd(curKey())}/* lỗi mạng: thử lại 1 lần, không lấy số của kỳ khác */
     if(d&&d.ok)hit=applySheet(d);
-    if(!hit){stale=true;d=await jsonp(ep+'?action=read');if(!d||!d.ok)return done({state:'bad'});hit=applySheet(d)}
+    /* tab tháng này còn trống (hoặc chưa có): mượn danh sách đơn vị của tháng gần nhất, mọi số thu để 0 */
+    const none=d&&(d.ok?!(d.rows||[]).some(x=>/^\d+$/.test(String(x&&x[0]==null?'':x[0]).trim())):/getName|null/.test(String(d.message||d.error||'')));
+    if(!hit&&!none)return done({state:d&&d.ok?'empty':'bad',lastSync:d&&d.lastSync});
+    if(!hit){stale=true;const now=new Date();
+      for(let i=1;i<=3&&!hit;i++){const q=new Date(now.getFullYear(),now.getMonth()-i,1),b=await rd(q.getFullYear()+'-'+String(q.getMonth()+1).padStart(2,'0'));
+        if(b&&b.ok)hit=applySheet(b)}
+      if(hit){liveUnits=liveUnits.map(zeroUnit);dataStamp='—';applyView()}}
     liveStale=stale&&!!hit;setTimeout(staleNote,0);
-    if(hit){try{localStorage.setItem('xq_cache',JSON.stringify({headers:d.headers,rows:d.rows,lastSync:d.lastSync||null,t:Date.now()}))}catch(_){}}
+    if(hit&&!stale){try{localStorage.setItem('xq_cache',JSON.stringify({headers:d.headers,rows:d.rows,lastSync:d.lastSync||null,t:Date.now()}))}catch(_){}}
     return done(hit?{state:'ok',hit,lastSync:d.lastSync}:{state:'empty',lastSync:d.lastSync})}catch(e){return done({state:'fail'})}}
 /* trạng thái đang tải / số liệu dự phòng */
 const BACKUP_STAMP='21/10/2026';
 function setLoading(on){document.body.classList.toggle('bt-loading',!!on);const n=$('#loadNote');if(!n)return;if(on){n.className='loadnote';n.textContent='Đang tải số liệu…';n.hidden=false}else if(n.className==='loadnote')n.hidden=true}
-function showBackupNote(on){const n=$('#loadNote');if(!n)return;if(on){n.className='loadnote warn';n.textContent=INITIAL_UNITS.length?'Chưa kết nối được Google Sheet, đang hiển thị số liệu dự phòng ngày '+BACKUP_STAMP+'.':'Chưa kết nối Google Sheet của Đảng bộ xã Xuân Quang nên chưa có số liệu.';n.hidden=false}else if(n.className==='loadnote warn')n.hidden=true}
+function showBackupNote(on){const n=$('#loadNote');if(!n)return;if(on){n.className='loadnote warn';n.textContent=INITIAL_UNITS.length?'Chưa kết nối được Google Sheet, chưa có số liệu mới nhất.':'Chưa kết nối Google Sheet của Đảng bộ xã Xuân Quang nên chưa có số liệu.';n.hidden=false}else if(n.className==='loadnote warn')n.hidden=true}
 
 /* ===== Thu theo tháng ===== */
 const MONTH_TAB='Thu theo tháng';
@@ -1624,7 +1633,7 @@ try{const io=new IntersectionObserver(es=>es.forEach(e=>e.target.classList.toggl
   }catch(_){}
 document.addEventListener('visibilitychange',()=>document.documentElement.classList.toggle('nanim',document.hidden));
 function start(){
-  liveUnits=[...INITIAL_UNITS];applyView();fillSyncMonth();
+  liveUnits=INITIAL_UNITS.map(zeroUnit);dataStamp='—';applyView();fillSyncMonth();
   try{$('#endpoint').value=localStorage.getItem('xq_endpoint')||'';$('#syncToken').value=localStorage.getItem('xq_token')||''}catch(e){}
   const hasEp=!!sheetEndpoint();let cached=null;
   try{cached=JSON.parse(localStorage.getItem('xq_cache')||'null')}catch(_){}
@@ -1635,7 +1644,7 @@ function start(){
   provLoad();setInterval(()=>{if(!document.hidden)provLoad()},300000);
   const guard=dataSrc==='loading'?setTimeout(()=>{if(dataSrc==='loading'){dataSrc='backup';setLoading(false);showBackupNote(true);render()}},10000):0;
   loadFromSheet().then(()=>{clearTimeout(guard);if(dataSrc!=='sheet'){setLoading(false);if(dataSrc==='backup')showBackupNote(true)}render();syncMonthly()});
-  const tick=()=>{if(document.hidden)return;const before=sigOf(liveUnits);loadFromSheet().then(x=>{if(x.state==='ok'&&sigOf(liveUnits)!==before)render()})};
+  const tick=()=>{if(document.hidden)return;const before=sigOf(liveUnits)+liveStale;loadFromSheet().then(x=>{if(x.state==='ok'&&sigOf(liveUnits)+liveStale!==before)render()})};
   setInterval(tick,60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
   const h=location.hash.slice(1);page(['overview','units','import'].includes(h)?h:'overview',true);
 }
